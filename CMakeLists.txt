@@ -34,7 +34,7 @@ find_package(OpenCV REQUIRED)
 find_package(SDL2 REQUIRED)
 
 find_package(Boost REQUIRED COMPONENTS system) 
-find_package(PCL COMPONENTS common REQUIRED)
+find_package(PCL COMPONENTS common filters REQUIRED)
 
 
 # Default to C++17

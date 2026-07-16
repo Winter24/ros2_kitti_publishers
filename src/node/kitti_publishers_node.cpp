@@ -12,10 +12,11 @@ KittiPublishersNode::KittiPublishersNode()
 {
 
   publisher_point_cloud_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("kitti/point_cloud", 10);
-  publisher_image_gray_left_ = this->create_publisher<sensor_msgs::msg::Image>("kitti/image/gray/left", 10);
-  publisher_image_gray_right_ = this->create_publisher<sensor_msgs::msg::Image>("kitti/image/gray/right", 10);
-  publisher_image_color_left_ = this->create_publisher<sensor_msgs::msg::Image>("kitti/image/color/left", 10);
-  publisher_image_color_right_ = this->create_publisher<sensor_msgs::msg::Image>("kitti/image/color/right", 10);
+  publisher_point_cloud_vis_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("kitti/point_cloud/vis", 10);
+  publisher_image_gray_left_ = this->create_publisher<sensor_msgs::msg::CompressedImage>("kitti/image/gray/left/compressed", 10);
+  publisher_image_gray_right_ = this->create_publisher<sensor_msgs::msg::CompressedImage>("kitti/image/gray/right/compressed", 10);
+  publisher_image_color_left_ = this->create_publisher<sensor_msgs::msg::CompressedImage>("kitti/image/color/left/compressed", 10);
+  publisher_image_color_right_ = this->create_publisher<sensor_msgs::msg::CompressedImage>("kitti/image/color/right/compressed", 10);
   publisher_imu_ = this->create_publisher<sensor_msgs::msg::Imu>("kitti/imu", 10);
   publisher_nav_sat_fix_= this->create_publisher<sensor_msgs::msg::NavSatFix>("kitti/nav_sat_fix", 10);
   publisher_marker_array_ = this->create_publisher<visualization_msgs::msg::MarkerArray>("kitti/marker_array", 10);
@@ -32,23 +33,24 @@ void KittiPublishersNode::on_timer_callback()
 {
     // 01- KITTI POINT CLOUDS2 MESSAGES START//
     sensor_msgs::msg::PointCloud2 point_cloud2_msg;
-    convert_pcl_to_pointcloud2(point_cloud2_msg);
+    sensor_msgs::msg::PointCloud2 point_cloud2_vis_msg;
+    convert_pcl_to_pointcloud2(point_cloud2_msg, point_cloud2_vis_msg);
     // 01- KITTI POINT CLOUDS2 MESSAGES END//
 
     // 02- KITTI IMAGE MESSAGES START- gray_left(image_00), gray_right(image_01), color_left(image_02), color_right(image_03)//   
-    auto image_message_gray_left = std::make_unique<sensor_msgs::msg::Image>();
+    auto image_message_gray_left = std::make_unique<sensor_msgs::msg::CompressedImage>();
     std::string img_pat_gray_left = path_image_gray_left_ + file_names_image_color_left_[file_index_];
     convert_image_to_msg(*image_message_gray_left, img_pat_gray_left);
 
-    auto image_message_gray_right = std::make_unique<sensor_msgs::msg::Image>();
+    auto image_message_gray_right = std::make_unique<sensor_msgs::msg::CompressedImage>();
     std::string img_pat_gray_right = path_image_gray_right_ + file_names_image_color_right_[file_index_];
     convert_image_to_msg(*image_message_gray_right, img_pat_gray_right);
 
-    auto image_message_color_left = std::make_unique<sensor_msgs::msg::Image>();
+    auto image_message_color_left = std::make_unique<sensor_msgs::msg::CompressedImage>();
     std::string img_pat_color_left = path_image_color_right_ + file_names_image_color_left_[file_index_];
     convert_image_to_msg(*image_message_color_left, img_pat_color_left);
 
-    auto image_message_color_right = std::make_unique<sensor_msgs::msg::Image>();
+    auto image_message_color_right = std::make_unique<sensor_msgs::msg::CompressedImage>();
     std::string img_pat_color_right = path_image_color_right_ + file_names_image_color_right_[file_index_];
     convert_image_to_msg(*image_message_color_right, img_pat_color_right);
     // 02- KITTI IMAGE MESSAGES END // 
@@ -57,7 +59,7 @@ void KittiPublishersNode::on_timer_callback()
     std::string oxts_file_name = path_oxts_ + file_names_oxts_[file_index_];
     const std::string delimiter = " ";
     std::vector<std::string> oxts_parsed_array = parse_file_data_into_string_array(oxts_file_name, delimiter);
-    RCLCPP_INFO(this->get_logger(), "OxTs size: '%i'", oxts_parsed_array.size());
+    // RCLCPP_INFO(this->get_logger(), "OxTs size: '%i'", oxts_parsed_array.size());
 
     auto nav_sat_fix_msg = std::make_unique<sensor_msgs::msg::NavSatFix>();
     prepare_navsatfix_msg(oxts_parsed_array , *nav_sat_fix_msg);
@@ -70,6 +72,7 @@ void KittiPublishersNode::on_timer_callback()
     // 03- KITTI OXTS to IMU, NAV & MARKERARRAY MESSAGE END//
 
     publisher_point_cloud_->publish(point_cloud2_msg);
+    publisher_point_cloud_vis_->publish(point_cloud2_vis_msg);
     publisher_image_gray_left_->publish(std::move(image_message_gray_left));
     publisher_image_gray_right_->publish(std::move(image_message_gray_right));
     publisher_image_color_left_->publish(std::move(image_message_color_left));
@@ -80,13 +83,18 @@ void KittiPublishersNode::on_timer_callback()
     publisher_marker_array_->publish(std::move(marker_array_msg));
 
     file_index_++;
+    if (file_index_ >= file_names_oxts_.size()) {
+        file_index_ = 0; // Restart the dataset loop
+        RCLCPP_INFO(this->get_logger(), "Dataset finished. Looping back to frame 0.");
+    }
 }
 
-void KittiPublishersNode::convert_pcl_to_pointcloud2(sensor_msgs::msg::PointCloud2 & msg ){
-    pcl::PointCloud<pcl::PointXYZI> cloud;
+void KittiPublishersNode::convert_pcl_to_pointcloud2(sensor_msgs::msg::PointCloud2 & msg, sensor_msgs::msg::PointCloud2 & vis_msg){
+    pcl::PointCloud<pcl::PointXYZI>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZI>());
 
     std::string filePath = get_path(KittiPublishersNode::PublisherType::POINT_CLOUD) + file_names_point_cloud_[file_index_];
     std::fstream input(filePath, std::ios::in | std::ios::binary);
+    // RCLCPP_INFO(this->get_logger(), "THE CODE IS TRYING TO OPEN THIS BASE PATH: %s", filePath.c_str());
     if(!input.good()){
       RCLCPP_INFO(this->get_logger(), "Could not read Velodyne's point cloud. Check your file path!");
       exit(EXIT_FAILURE);
@@ -97,27 +105,38 @@ void KittiPublishersNode::convert_pcl_to_pointcloud2(sensor_msgs::msg::PointClou
         pcl::PointXYZI point;
         input.read((char *) &point.x, 3*sizeof(float));
         input.read((char *) &point.intensity, sizeof(float));
-        cloud.push_back(point);
+        cloud->push_back(point);
     }
 
-    pcl::toROSMsg(cloud, msg);
+    pcl::toROSMsg(*cloud, msg);
     msg.header.frame_id = "base_link";
     msg.header.stamp = now();
+
+    // Voxel grid filtering for visualization
+    pcl::PointCloud<pcl::PointXYZI> cloud_filtered;
+    pcl::VoxelGrid<pcl::PointXYZI> vg;
+    vg.setInputCloud(cloud);
+    vg.setLeafSize(0.25f, 0.25f, 0.25f);
+    vg.filter(cloud_filtered);
+
+    pcl::toROSMsg(cloud_filtered, vis_msg);
+    vis_msg.header.frame_id = "base_link";
+    vis_msg.header.stamp = msg.header.stamp;
 }
 
 void KittiPublishersNode::init_file_path()
 {
-    path_point_cloud_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/velodyne_points/data/";
-    path_image_gray_left_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/image_00/data/";
-    path_image_gray_right_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/image_01/data/";
-    path_image_color_left_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/image_02/data/";
-    path_image_color_right_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/image_03/data/";
-    path_oxts_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/oxts/data/";
+    path_point_cloud_ = "/thesis_ws/data/2011_09_26/2011_09_26_drive_0015_sync/velodyne_points/data/";
+    path_image_gray_left_ = "/thesis_ws/data/2011_09_26/2011_09_26_drive_0015_sync/image_00/data/";
+    path_image_gray_right_ = "/thesis_ws/data/2011_09_26/2011_09_26_drive_0015_sync/image_01/data/";
+    path_image_color_left_ = "/thesis_ws/data/2011_09_26/2011_09_26_drive_0015_sync/image_02/data/";
+    path_image_color_right_ = "/thesis_ws/data/2011_09_26/2011_09_26_drive_0015_sync/image_03/data/";
+    path_oxts_ = "/thesis_ws/data/2011_09_26/2011_09_26_drive_0015_sync/oxts/data/";
 }
 
 std::string KittiPublishersNode::get_path(KittiPublishersNode::PublisherType publisher_type)
 {
-  RCLCPP_INFO(this->get_logger(), "get_path: '%i'", publisher_type);
+  // RCLCPP_INFO(this->get_logger(), "get_path: '%i'", publisher_type);
   std::string path;
   if (publisher_type == KittiPublishersNode::PublisherType::POINT_CLOUD){
     path = path_point_cloud_;
@@ -290,7 +309,7 @@ void KittiPublishersNode::prepare_imu_msg(std::vector<std::string> &oxts_tokeniz
 }
 
 //https://github.com/ros2/demos/blob/master/image_tools/src/cam2image.cpp#L278
-void KittiPublishersNode::convert_image_to_msg(sensor_msgs::msg::Image & msg, const std::string path  )
+void KittiPublishersNode::convert_image_to_msg(sensor_msgs::msg::CompressedImage & msg, const std::string path  )
 {
   Mat frame;
   frame = imread(path);
@@ -300,15 +319,13 @@ void KittiPublishersNode::convert_image_to_msg(sensor_msgs::msg::Image & msg, co
     rclcpp::shutdown();
   }
 
-  msg.height = frame.rows;
-  msg.width = frame.cols;
-  std::string type = mat_type2encoding(frame.type());
-  msg.encoding = type;
-  msg.is_bigendian = false;
-  msg.step = static_cast<sensor_msgs::msg::Image::_step_type>(frame.step);
-  size_t size = frame.step * frame.rows;
-  msg.data.resize(size);
-  memcpy(&msg.data[0], frame.data, size);
+  msg.format = "jpeg";
+  std::vector<uchar> buffer;
+  cv::imencode(".jpg", frame, buffer);
+  
+  msg.data.resize(buffer.size());
+  memcpy(&msg.data[0], buffer.data(), buffer.size());
+  
   msg.header.frame_id = "base_link";
   msg.header.stamp = this->now();
 }

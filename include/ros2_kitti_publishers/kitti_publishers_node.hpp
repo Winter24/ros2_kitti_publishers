@@ -22,8 +22,11 @@
 #include "std_msgs/msg/string.hpp"
 
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 
 #include <pcl_conversions/pcl_conversions.h>
+#include <pcl/filters/voxel_grid.h>
 
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2_ros/transform_broadcaster.h>
@@ -73,22 +76,23 @@ private:
   std::vector<std::string> parse_file_data_into_string_array(std::string file_name, std::string delimiter);
 
   std::string mat_type2encoding(int mat_type);
-  void convert_image_to_msg(sensor_msgs::msg::Image & msg, const std::string path );
+  void convert_image_to_msg(sensor_msgs::msg::CompressedImage & msg, const std::string path );
 
   void prepare_navsatfix_msg(std::vector<std::string> &oxts_tokenized_array, sensor_msgs::msg::NavSatFix &msg);
   void prepare_imu_msg(std::vector<std::string> &oxts_tokenized_array, sensor_msgs::msg::Imu &msg);
   void prepare_marker_array_msg(std::vector<std::string> &oxts_tokenized_array, visualization_msgs::msg::MarkerArray &msg);
-  void convert_pcl_to_pointcloud2(sensor_msgs::msg::PointCloud2 & msg );
+  void convert_pcl_to_pointcloud2(sensor_msgs::msg::PointCloud2 & msg, sensor_msgs::msg::PointCloud2 & vis_msg);
   
   size_t file_index_;
 
   rclcpp::TimerBase::SharedPtr timer_;
 
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher_point_cloud_;   // velodyne point clouds publisher
-  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_image_gray_left_;     // left rectified grayscale image sequence
-  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_image_gray_right_;    // right rectified grayscale image sequence
-  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_image_color_left_;    // left rectified color image sequence
-  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_image_color_right_;   // right rectified color image sequence
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher_point_cloud_vis_; // downsampled point clouds publisher
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr publisher_image_gray_left_;     // left rectified grayscale image sequence
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr publisher_image_gray_right_;    // right rectified grayscale image sequence
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr publisher_image_color_left_;    // left rectified color image sequence
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr publisher_image_color_right_;   // right rectified color image sequence
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_odometry_;            // oxts odometry publisher
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr publisher_imu_;                    // oxts odometry publisher
   rclcpp::Publisher<sensor_msgs::msg::NavSatFix>::SharedPtr publisher_nav_sat_fix_;      // oxts odometry publisher
