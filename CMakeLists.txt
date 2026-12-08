@@ -1,6 +1,5 @@
-project(ros2_kitti_publishers)
-
 cmake_minimum_required(VERSION 3.5)
+project(ros2_kitti_publishers)
 
 #message("Your C++ compiler supports these C++ features:")
 #foreach(i ${CMAKE_CXX_COMPILE_FEATURES})
@@ -29,11 +28,11 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(lifecycle_msgs REQUIRED)
+find_package(jsoncpp CONFIG REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(SDL2 REQUIRED)
 
-find_package(Boost REQUIRED COMPONENTS system) 
 find_package(PCL COMPONENTS common REQUIRED)
 
 
@@ -47,24 +46,10 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 
-set(dependencies
-    OpenCV
-    geometry_msgs
-    visualization_msgs
-    pcl_conversions
-    rcl_interfaces
-    rclcpp
-    rcutils
-    sensor_msgs
-    std_msgs
-    tf2 
-    tf2_ros
-    tf2_msgs
-)
-
 include_directories(
   include
   ${PCL_INCLUDE_DIRS}
+  ${OpenCV_INCLUDE_DIRS}
 )
 
 set(ROS2_KITTI_PUBLISHERS_SOURCES
@@ -72,21 +57,29 @@ set(ROS2_KITTI_PUBLISHERS_SOURCES
 )
 
 add_library(${PROJECT_NAME} SHARED ${ROS2_KITTI_PUBLISHERS_SOURCES})
-ament_target_dependencies(${PROJECT_NAME} ${dependencies})
+target_link_libraries(${PROJECT_NAME} PUBLIC
+  rclcpp::rclcpp
+  std_msgs::std_msgs
+  sensor_msgs::sensor_msgs
+  geometry_msgs::geometry_msgs
+  visualization_msgs::visualization_msgs
+  pcl_conversions::pcl_conversions
+  tf2::tf2
+  tf2_ros::tf2_ros
+  ${PCL_LIBRARIES}
+  ${OpenCV_LIBS}
+)
 target_compile_definitions(${PROJECT_NAME} PUBLIC "PLUGINLIB__DISABLE_BOOST_FUNCTIONS")
 
 add_executable(kitti_publishers
   src/kitti_publishers_main.cpp
 )
-ament_target_dependencies(kitti_publishers ${dependencies})
 target_compile_definitions(kitti_publishers PUBLIC "PLUGINLIB__DISABLE_BOOST_FUNCTIONS")
 
 
-target_link_libraries(kitti_publishers
+target_link_libraries(kitti_publishers PRIVATE
   ${PROJECT_NAME}
-  ${Boost_SYSTEM_LIBRARY}
-  ${PCL_LIBRARIES}
-  ${OpenCV_LIBS}
+  rclcpp::rclcpp
 )
 
 install(DIRECTORY include/
@@ -102,6 +95,13 @@ install(TARGETS
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
+
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(test_pointcloud_decimation test/test_pointcloud_decimation.cpp)
+  target_include_directories(test_pointcloud_decimation PRIVATE include)
+  add_test(NAME pointcloud_decimation COMMAND test_pointcloud_decimation)
+endif()
 
 
 ament_package()

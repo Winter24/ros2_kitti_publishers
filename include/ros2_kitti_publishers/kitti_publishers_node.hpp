@@ -1,4 +1,3 @@
-
 // Copyright 2016 Open Source Robotics Foundation, Inc.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -18,14 +17,13 @@
 
 #include "rclcpp/rclcpp.hpp"
 
-
 #include "std_msgs/msg/string.hpp"
 
 #include <sensor_msgs/msg/point_cloud2.hpp>
 
 #include <pcl_conversions/pcl_conversions.h>
 
-#include <tf2/LinearMath/Quaternion.h>
+#include <tf2/LinearMath/Quaternion.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 
@@ -79,12 +77,25 @@ private:
   void prepare_imu_msg(std::vector<std::string> &oxts_tokenized_array, sensor_msgs::msg::Imu &msg);
   void prepare_marker_array_msg(std::vector<std::string> &oxts_tokenized_array, visualization_msgs::msg::MarkerArray &msg);
   void convert_pcl_to_pointcloud2(sensor_msgs::msg::PointCloud2 & msg );
-  
+
+  // --- A: preload ALL point cloud .bin files into RAM once at startup ---
+  void preload_point_clouds();
+  std::vector<std::vector<uint8_t>> cloud_cache_;            // raw .bin bytes per frame
+  bool cache_ready_ = false;
+
+  // --- B: build PointCloud2 directly from raw bytes (no PCL, no per-point push) ---
+  void build_pointcloud2_from_cache(sensor_msgs::msg::PointCloud2 & msg, size_t index);
+  void build_visualization_cloud(
+    const sensor_msgs::msg::PointCloud2 & source,
+    sensor_msgs::msg::PointCloud2 & visualization,
+    size_t stride);
+
   size_t file_index_;
 
   rclcpp::TimerBase::SharedPtr timer_;
 
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher_point_cloud_;   // velodyne point clouds publisher
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher_point_cloud_vis_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_image_gray_left_;     // left rectified grayscale image sequence
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_image_gray_right_;    // right rectified grayscale image sequence
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_image_color_left_;    // left rectified color image sequence

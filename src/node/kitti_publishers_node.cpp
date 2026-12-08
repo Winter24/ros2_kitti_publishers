@@ -1,8 +1,7 @@
 #include <chrono>
 
 #include "ros2_kitti_publishers/kitti_publishers_node.hpp"
-
-
+#include "ros2_kitti_publishers/pointcloud_decimation.hpp"
 
 using namespace cv;
 using namespace std::chrono_literals;
@@ -12,6 +11,8 @@ KittiPublishersNode::KittiPublishersNode()
 {
 
   publisher_point_cloud_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("kitti/point_cloud", 10);
+  publisher_point_cloud_vis_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(
+    "kitti/point_cloud/vis", 2);
   publisher_image_gray_left_ = this->create_publisher<sensor_msgs::msg::Image>("kitti/image/gray/left", 10);
   publisher_image_gray_right_ = this->create_publisher<sensor_msgs::msg::Image>("kitti/image/gray/right", 10);
   publisher_image_color_left_ = this->create_publisher<sensor_msgs::msg::Image>("kitti/image/color/left", 10);
@@ -21,18 +22,53 @@ KittiPublishersNode::KittiPublishersNode()
   publisher_marker_array_ = this->create_publisher<visualization_msgs::msg::MarkerArray>("kitti/marker_array", 10);
 
   init_file_path();
-
   create_publishers_data_file_names();
+
+  // ---- A: preload ALL point cloud .bin files into RAM once ----
+  preload_point_clouds();
 
   timer_ = create_wall_timer(
     100ms, std::bind(&KittiPublishersNode::on_timer_callback, this));
+}
+
+void KittiPublishersNode::preload_point_clouds()
+{
+  if (file_names_point_cloud_.empty()) return;
+
+  cloud_cache_.resize(file_names_point_cloud_.size());
+  size_t total_bytes = 0;
+
+  for (size_t i = 0; i < file_names_point_cloud_.size(); ++i) {
+    const std::string filePath = path_point_cloud_ + file_names_point_cloud_[i];
+    std::ifstream f(filePath, std::ios::in | std::ios::binary | std::ios::ate);
+    if (!f.good()) {
+      RCLCPP_WARN(this->get_logger(), "preload: cannot open %s", filePath.c_str());
+      continue;
+    }
+    std::streamsize size = f.tellg();
+    f.seekg(0, std::ios::beg);
+
+    cloud_cache_[i].resize(static_cast<size_t>(size));
+    f.read(reinterpret_cast<char*>(cloud_cache_[i].data()), size);
+    total_bytes += static_cast<size_t>(size);
+  }
+  cache_ready_ = true;
+  RCLCPP_INFO(this->get_logger(),
+              "[PRELOAD] %zu cloud files cached, %.1f MB total",
+              cloud_cache_.size(), total_bytes / (1024.0 * 1024.0));
 }
 
 void KittiPublishersNode::on_timer_callback()
 {
     // 01- KITTI POINT CLOUDS2 MESSAGES START//
     sensor_msgs::msg::PointCloud2 point_cloud2_msg;
-    convert_pcl_to_pointcloud2(point_cloud2_msg);
+    if (cache_ready_) {
+      build_pointcloud2_from_cache(point_cloud2_msg, file_index_);
+    } else {
+      convert_pcl_to_pointcloud2(point_cloud2_msg);
+    }
+    sensor_msgs::msg::PointCloud2 point_cloud2_vis_msg;
+    build_visualization_cloud(point_cloud2_msg, point_cloud2_vis_msg, 4);
     // 01- KITTI POINT CLOUDS2 MESSAGES END//
 
     // 02- KITTI IMAGE MESSAGES START- gray_left(image_00), gray_right(image_01), color_left(image_02), color_right(image_03)//   
@@ -70,6 +106,7 @@ void KittiPublishersNode::on_timer_callback()
     // 03- KITTI OXTS to IMU, NAV & MARKERARRAY MESSAGE END//
 
     publisher_point_cloud_->publish(point_cloud2_msg);
+    publisher_point_cloud_vis_->publish(std::move(point_cloud2_vis_msg));
     publisher_image_gray_left_->publish(std::move(image_message_gray_left));
     publisher_image_gray_right_->publish(std::move(image_message_gray_right));
     publisher_image_color_left_->publish(std::move(image_message_color_left));
@@ -82,6 +119,55 @@ void KittiPublishersNode::on_timer_callback()
     file_index_++;
 }
 
+void KittiPublishersNode::build_visualization_cloud(
+    const sensor_msgs::msg::PointCloud2 & source,
+    sensor_msgs::msg::PointCloud2 & visualization,
+    size_t stride)
+{
+  visualization = source;
+  visualization.data = ros2_kitti_publishers::decimate_point_records(
+    source.data, source.point_step, stride);
+  visualization.height = 1;
+  visualization.width = visualization.data.size() / visualization.point_step;
+  visualization.row_step = visualization.width * visualization.point_step;
+}
+
+// ---- B: build PointCloud2 directly from cached raw bytes ----
+// KITTI .bin layout per point: x(4) y(4) z(4) intensity(4) = 16 bytes
+// PointCloud2 field layout: x(FLOAT32) y(FLOAT32) z(FLOAT32) intensity(FLOAT32)
+// Exact match — zero-copy memcpy.
+void KittiPublishersNode::build_pointcloud2_from_cache(
+    sensor_msgs::msg::PointCloud2 & msg, size_t index)
+{
+  if (index >= cloud_cache_.size() || cloud_cache_[index].empty()) {
+    RCLCPP_WARN(this->get_logger(), "build_pointcloud2_from_cache: index %zu out of range", index);
+    return;
+  }
+  const auto & raw = cloud_cache_[index];
+  const size_t POINT_STEP = 16;   // XYZI
+  const size_t num_points = raw.size() / POINT_STEP;
+
+  msg.height = 1;
+  msg.width  = num_points;
+  msg.is_bigendian = false;
+  msg.point_step   = POINT_STEP;
+  msg.row_step     = num_points * POINT_STEP;
+  msg.is_dense     = true;
+  msg.header.frame_id = "base_link";
+  msg.header.stamp    = this->now();
+
+  // 4 fields: x, y, z, intensity — all FLOAT32, offset 0/4/8/12
+  msg.fields.resize(4);
+  msg.fields[0].name = "x";     msg.fields[0].offset = 0;  msg.fields[0].datatype = sensor_msgs::msg::PointField::FLOAT32; msg.fields[0].count = 1;
+  msg.fields[1].name = "y";     msg.fields[1].offset = 4;  msg.fields[1].datatype = sensor_msgs::msg::PointField::FLOAT32; msg.fields[1].count = 1;
+  msg.fields[2].name = "z";     msg.fields[2].offset = 8;  msg.fields[2].datatype = sensor_msgs::msg::PointField::FLOAT32; msg.fields[2].count = 1;
+  msg.fields[3].name = "intensity"; msg.fields[3].offset = 12; msg.fields[3].datatype = sensor_msgs::msg::PointField::FLOAT32; msg.fields[3].count = 1;
+
+  // Single memcpy — no PCL, no per-point push_back, no conversion copy
+  msg.data.assign(raw.begin(), raw.end());
+}
+
+// Keep original as fallback (used if preload fails)
 void KittiPublishersNode::convert_pcl_to_pointcloud2(sensor_msgs::msg::PointCloud2 & msg ){
     pcl::PointCloud<pcl::PointXYZI> cloud;
 
@@ -107,12 +193,12 @@ void KittiPublishersNode::convert_pcl_to_pointcloud2(sensor_msgs::msg::PointClou
 
 void KittiPublishersNode::init_file_path()
 {
-    path_point_cloud_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/velodyne_points/data/";
-    path_image_gray_left_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/image_00/data/";
-    path_image_gray_right_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/image_01/data/";
-    path_image_color_left_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/image_02/data/";
-    path_image_color_right_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/image_03/data/";
-    path_oxts_ = "/media/winter24/LaCie/2011_09_26/2011_09_26_drive_0015_sync/oxts/data/";
+    path_point_cloud_ = "/home/winter24/ros2_ws/2011_09_26/2011_09_26_drive_0015_sync/velodyne_points/data/";
+    path_image_gray_left_ = "/home/winter24/ros2_ws/2011_09_26/2011_09_26_drive_0015_sync/image_00/data/";
+    path_image_gray_right_ = "/home/winter24/ros2_ws/2011_09_26/2011_09_26_drive_0015_sync/image_01/data/";
+    path_image_color_left_ = "/home/winter24/ros2_ws/2011_09_26/2011_09_26_drive_0015_sync/image_02/data/";
+    path_image_color_right_ = "/home/winter24/ros2_ws/2011_09_26/2011_09_26_drive_0015_sync/image_03/data/";
+    path_oxts_ = "/home/winter24/ros2_ws/2011_09_26/2011_09_26_drive_0015_sync/oxts/data/";
 }
 
 std::string KittiPublishersNode::get_path(KittiPublishersNode::PublisherType publisher_type)
@@ -196,7 +282,6 @@ void KittiPublishersNode::create_publishers_data_file_names()
   }
 }
 
-
 void KittiPublishersNode::prepare_navsatfix_msg(std::vector<std::string> &oxts_tokenized_array, sensor_msgs::msg::NavSatFix &msg)
 {
   msg.header.frame_id = "base_link";
@@ -221,8 +306,6 @@ void KittiPublishersNode::prepare_navsatfix_msg(std::vector<std::string> &oxts_t
   msg.position_covariance[8] = std::atof(oxts_tokenized_array[23].c_str());
 }
 
-// https://github.com/iralabdisco/kitti_player/blob/public/src/kitti_player.cpp#L1252
-// https://github.com/chrberger/WGS84toCartesian
 void KittiPublishersNode::prepare_marker_array_msg(std::vector<std::string> &oxts_tokenized_array, visualization_msgs::msg::MarkerArray &msg)
 {
   const double lat =  std::stod(oxts_tokenized_array[0]);
@@ -256,28 +339,18 @@ void KittiPublishersNode::prepare_marker_array_msg(std::vector<std::string> &oxt
   msg.markers.push_back(RTK_MARKER);
 }
 
-// https://github.com/iralabdisco/kitti_player/blob/public/src/kitti_player.cpp
 void KittiPublishersNode::prepare_imu_msg(std::vector<std::string> &oxts_tokenized_array, sensor_msgs::msg::Imu &msg){
   msg.header.frame_id = "base_link";
   msg.header.stamp = now();
 
-  //    - ax:      acceleration in x, i.e. in direction of vehicle front (m/s^2)
-  //    - ay:      acceleration in y, i.e. in direction of vehicle left (m/s^2)
-  //    - az:      acceleration in z, i.e. in direction of vehicle top (m/s^2)
   msg.linear_acceleration.x = std::atof(oxts_tokenized_array[11].c_str());
   msg.linear_acceleration.y = std::atof(oxts_tokenized_array[12].c_str());
   msg.linear_acceleration.z = std::atof(oxts_tokenized_array[13].c_str());
 
-  //    - vf:      forward velocity, i.e. parallel to earth-surface (m/s)
-  //    - vl:      leftward velocity, i.e. parallel to earth-surface (m/s)
-  //    - vu:      upward velocity, i.e. perpendicular to earth-surface (m/s)
   msg.angular_velocity.x = std::atof(oxts_tokenized_array[8].c_str());
   msg.angular_velocity.y = std::atof(oxts_tokenized_array[9].c_str());
   msg.angular_velocity.z = std::atof(oxts_tokenized_array[10].c_str());
 
-  //    - roll:    roll angle (rad),  0 = level, positive = left side up (-pi..pi)
-  //    - pitch:   pitch angle (rad), 0 = level, positive = front down (-pi/2..pi/2)
-  //    - yaw:     heading (rad),     0 = east,  positive = counter clockwise (-pi..pi)
   tf2::Quaternion q;
   q.setRPY(std::atof(oxts_tokenized_array[3].c_str()), 
             std::atof(oxts_tokenized_array[4].c_str()), 
@@ -289,12 +362,11 @@ void KittiPublishersNode::prepare_imu_msg(std::vector<std::string> &oxts_tokeniz
   msg.orientation.w = q.getW();
 }
 
-//https://github.com/ros2/demos/blob/master/image_tools/src/cam2image.cpp#L278
 void KittiPublishersNode::convert_image_to_msg(sensor_msgs::msg::Image & msg, const std::string path  )
 {
   Mat frame;
   frame = imread(path);
-  if (frame.empty())                      // Check for invalid input
+  if (frame.empty())
   {
     RCLCPP_ERROR(this->get_logger(), "Image does not exist. Check your files path!");
     rclcpp::shutdown();
@@ -331,7 +403,7 @@ std::string KittiPublishersNode::mat_type2encoding(int mat_type)
 
 std::vector<std::string> KittiPublishersNode::parse_file_data_into_string_array(std::string file_name, std::string delimiter)
 {
-    std::ifstream f(file_name.c_str()); //taking file as inputstream
+    std::ifstream f(file_name.c_str());
 
     if(!f.good()){
       RCLCPP_INFO(this->get_logger(), "Could not read OXTS data. Check your file path!");
@@ -341,17 +413,14 @@ std::vector<std::string> KittiPublishersNode::parse_file_data_into_string_array(
     std::string file_content_string;
     if(f) {
         std::ostringstream ss;
-        ss << f.rdbuf(); // reading data
+        ss << f.rdbuf();
         file_content_string = ss.str();
     }
 
-    //https://www.codegrepper.com/code-examples/whatever/c%2B%2B+how+to+tokenize+a+string  
     std::vector<std::string> tokens;
     size_t first = 0;
     while(first < file_content_string.size()){
         size_t second = file_content_string.find_first_of(delimiter,first);
-        //first has index of start of token
-        //second has index of end of token + 1;
         if(second == std::string::npos){
             second = file_content_string.size();
         }
